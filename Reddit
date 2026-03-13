@@ -1,124 +1,170 @@
 #!/usr/bin/env python3
-# reddit_audiophile_scraper.py
+# reddit_scraper_nested_comments.py
 
 import requests
 import csv
 import time
 import re
-from datetime import datetime
+from datetime import datetime, timezone
+
+import nltk
+from nltk.sentiment.vader import SentimentIntensityAnalyzer
+
+# Scarica il dizionario VADER (necessario solo la prima volta)
+nltk.download('vader_lexicon', quiet=True)
+
+# Inizializza l'analizzatore
+sia = SentimentIntensityAnalyzer()
 
 # ---------- CONFIG ----------
-#SUBREDDIT = "audiophile"
-POST_LIMIT = 100     # Numero massimo di post
-TOP_COMMENTS = 300   # Numero massimo di commenti per post
-DELAY = 1.2          # Pausa tra le richieste
-USER_AGENT = "Mozilla/5.0 (script: reddit_scraper) Python/requests"
+DELAY = 1.5          
+USER_AGENT = "Mozilla/5.0 (script: reddit_ux_research) Python/requests"
+
+# INSERISCI QUI I TUOI LINK (Assicurati che non finiscano con "...")
+URLS_DA_ANALIZZARE = [
+    "https://www.reddit.com/r/pune/comments/1rrmlk5/carpooling_whats_your_thought/",
+    "https://www.reddit.com/r/Frugal/comments/1hv2tqo/anyone_have_success_finding_carpooling_partners/",
+    "https://www.reddit.com/r/Frugal/comments/v6vkml/carpooling_is_it_dead/",
+    "https://www.reddit.com/r/AskUK/comments/1pjy3qz/how_should_women_approach_carpooling/",
+    "https://www.reddit.com/r/bayarea/comments/1mnepi7/what_the_heck_is_casual_carpool/",
+    "https://www.reddit.com/r/hyderabad/comments/1ii48in/any_carpooling_groupapp_that_really_works/",
+    "https://www.reddit.com/r/AskUK/comments/1mwo3fz/why_isnt_blablacar_carpooling_a_big_thing_in_the/",
+    "https://www.reddit.com/r/mumbai/comments/aynuif/carpooling_apps/",
+    "https://www.reddit.com/r/snowboarding/comments/1owdhxt/update_skisnowboard_carpooling_app/",
+    "https://www.reddit.com/r/BangaloreSocial/comments/1oj04zi/offered_a_carpooling_today_it_was_fine/",
+    "https://www.reddit.com/r/etiquette/comments/1iy3j65/carpool_etiquette/"
+]
 # ----------------------------
 
 headers = {"User-Agent": USER_AGENT}
-url_feed = "https://www.reddit.com/search.json?q=spotify+audio+quality&limit=100"
 
 def safe_get_json(url):
     """Scarica un JSON da Reddit con gestione errori"""
     try:
         r = requests.get(url, headers=headers, timeout=20)
         if r.status_code != 200:
-            print(f"HTTP {r.status_code} su {url}")
+            print(f"  [!] HTTP {r.status_code} su {url}")
             return None
         return r.json()
     except Exception as e:
-        print(f"Errore request {e} su {url}")
+        print(f"  [!] Errore request {e} su {url}")
         return None
 
-def extract_urls(text):
-    """Estrae tutti gli URL dal testo"""
+def analyze_sentiment(text):
     if not text:
-        return []
-    return re.findall(r'https?://[^\s)>\]]+', text)
+        return 0.0
+    scores = sia.polarity_scores(text)
+    return scores['compound']
 
-def scrape_posts():
-    """Scarica i post principali dal subreddit"""
-    data = safe_get_json(url_feed)
-    if not data:
-        return []
-    posts = []
-    for item in data.get("data", {}).get("children", []):
-        p = item.get("data", {})
-        post = {
-            "id": p.get("id"),
-            "title": p.get("title", ""),
-            "author": p.get("author", ""),
-            "flair": p.get("link_flair_text", ""),
-            "score": p.get("score", 0),
-            "num_comments": p.get("num_comments", 0),
-            "created": datetime.utcfromtimestamp(p.get("created_utc", 0)).strftime("%Y-%m-%d %H:%M"),
-            "url": "https://www.reddit.com" + p.get("permalink", ""),
-            "domain": p.get("domain", ""),
-            "selftext": p.get("selftext", ""),
-            "links_in_post": ";".join(extract_urls(p.get("selftext", "")))
-        }
-        posts.append(post)
-    return posts
+def clean_reddit_url(url):
+    """Assicura che l'URL termini con .json e forza il caricamento di più commenti"""
+    url = url.split('?')[0] 
+    if url.endswith('/'):
+        return url[:-1] + ".json?limit=500"
+    elif not url.endswith('.json'):
+        return url + ".json?limit=500"
+    return url
 
-def scrape_comments(permalink):
-    """Scarica i commenti per un singolo post"""
-    url = f"https://www.reddit.com{permalink}.json?limit=500"
-    data = safe_get_json(url)
-    time.sleep(DELAY)
-    if not data or len(data) < 2:
-        return []
-    comments_data = data[1].get("data", {}).get("children", [])
-    comments = []
-    for c in comments_data:
+def extract_nested_comments(comment_list, post_info):
+    """Funzione ricorsiva per estrarre commenti e le loro risposte (nested)"""
+    rows = []
+    
+    for c in comment_list:
+        # Ignora i bottoni "Load more comments" di Reddit (kind == "more")
         if c.get("kind") != "t1":
             continue
+            
         d = c.get("data", {})
-        comments.append({
+        body = d.get("body", "")
+        
+        # Identifica se è una risposta a un altro commento (t1_) o al post (t3_)
+        parent_id = d.get("parent_id", "")
+        is_reply = "Sì" if parent_id.startswith("t1_") else "No"
+        
+        comment_info = {
             "comment_id": d.get("id"),
+            "comment_is_reply": is_reply, # NUOVA COLONNA
             "comment_author": d.get("author", "[deleted]"),
             "comment_score": d.get("score", 0),
-            "comment_created": datetime.utcfromtimestamp(d.get("created_utc", 0)).strftime("%Y-%m-%d %H:%M"),
-            "comment_body": d.get("body", ""),
-            "comment_links": ";".join(extract_urls(d.get("body", "")))
-        })
-    return comments[:TOP_COMMENTS]
+            "comment_body": body,
+            "comment_sentiment_score": analyze_sentiment(body)
+        }
+        
+        # Unisci i dati del post a quelli del commento corrente
+        rows.append({**post_info, **comment_info})
+        
+        # Controlla se ci sono risposte nidificate (replies)
+        replies = d.get("replies", "")
+        if isinstance(replies, dict):
+            reply_children = replies.get("data", {}).get("children", [])
+            # Richiama se stessa per estrarre i sotto-commenti
+            rows.extend(extract_nested_comments(reply_children, post_info))
+            
+    return rows
+
+def scrape_specific_post(url):
+    """Scarica un singolo post e avvia l'estrazione a cascata dei commenti"""
+    json_url = clean_reddit_url(url)
+    data = safe_get_json(json_url)
+    
+    if not data or len(data) < 2:
+        return []
+
+    # 1. Estrai i dati del Post (OP)
+    post_data = data[0].get("data", {}).get("children", [])[0].get("data", {})
+    
+    title = post_data.get("title", "")
+    selftext = post_data.get("selftext", "")
+    full_post_text = f"{title}. {selftext}"
+    
+    post_info = {
+        "subreddit": post_data.get("subreddit", ""),
+        "post_id": post_data.get("id", ""),
+        "post_title": title,
+        "post_url": url,
+        "post_sentiment_score": analyze_sentiment(full_post_text)
+    }
+    
+    print(f"  ↳ Post: {title[:40]}...")
+
+    # 2. Avvia l'estrazione ricorsiva dei commenti
+    comments_data = data[1].get("data", {}).get("children", [])
+    rows = extract_nested_comments(comments_data, post_info)
+        
+    if not rows:
+        empty_comment = {
+            "comment_id": "", "comment_is_reply": "", "comment_author": "", 
+            "comment_score": "", "comment_body": "", "comment_sentiment_score": ""
+        }
+        rows.append({**post_info, **empty_comment})
+        
+    print(f"    - Estratti {len(rows)} commenti (inclusi i nidificati)")
+    return rows
 
 def main():
-    print("🔍 Scarico i top post da r/audiophile ...")
-    posts = scrape_posts()
-    print(f"✅ Trovati {len(posts)} post.")
-
+    print("🔍 Avvio estrazione profonda (inclusi commenti nidificati)...")
     all_rows = []
 
-    for p in posts:
-        print(f"\n🎵 Post: {p['title'][:60]}...")
-        permalink = p["url"].replace("https://www.reddit.com", "")
-        comments = scrape_comments(permalink)
-        print(f"   ↳ {len(comments)} commenti trovati")
-
-        if comments:
-            for c in comments:
-                row = {**p, **c}
-                all_rows.append(row)
-        else:
-            # se non ci sono commenti, salvi comunque il post
-            all_rows.append({**p, **{
-                "comment_id": "",
-                "comment_author": "",
-                "comment_score": "",
-                "comment_created": "",
-                "comment_body": "",
-                "comment_links": ""
-            }})
+    for url in URLS_DA_ANALIZZARE:
+        print(f"\nAnalizzo URL: {url}")
+        post_rows = scrape_specific_post(url)
+        all_rows.extend(post_rows)
+        time.sleep(DELAY) 
 
     # ---------- SALVA IN CSV ----------
-    filename = "reddit_audiophile.csv"
+    if not all_rows:
+        print("Nessun dato da salvare. Controlla i link.")
+        return
+
+    filename = "reddit_carpooling_nested_sentiment.csv"
     keys = list(all_rows[0].keys())
+    
     with open(filename, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=keys)
         writer.writeheader()
         writer.writerows(all_rows)
-    print(f"\n💾 Salvati {len(all_rows)} record in {filename}")
+        
+    print(f"\n💾 Estrazione completata! {len(all_rows)} record salvati in {filename}")
 
 if __name__ == "__main__":
     main()
