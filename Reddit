@@ -1,64 +1,51 @@
 #!/usr/bin/env python3
-# reddit_scraper_nested_comments.py
+# reddit_scraper.py
 
 import requests
 import csv
 import time
-import re
-from datetime import datetime, timezone
+import os
+from datetime import datetime
 
 import nltk
 from nltk.sentiment.vader import SentimentIntensityAnalyzer
 
-# Scarica il dizionario VADER (necessario solo la prima volta)
+# Download automatico del dizionario VADER (necessario solo la prima volta)
 nltk.download('vader_lexicon', quiet=True)
 
-# Inizializza l'analizzatore
+# Inizializza l'analizzatore di sentiment
 sia = SentimentIntensityAnalyzer()
 
 # ---------- CONFIG ----------
-DELAY = 1.5          
-USER_AGENT = "Mozilla/5.0 (script: reddit_ux_research) Python/requests"
-
-# INSERISCI QUI I TUOI LINK (Assicurati che non finiscano con "...")
-URLS_DA_ANALIZZARE = [
-    "https://www.reddit.com/r/pune/comments/1rrmlk5/carpooling_whats_your_thought/",
-    "https://www.reddit.com/r/Frugal/comments/1hv2tqo/anyone_have_success_finding_carpooling_partners/",
-    "https://www.reddit.com/r/Frugal/comments/v6vkml/carpooling_is_it_dead/",
-    "https://www.reddit.com/r/AskUK/comments/1pjy3qz/how_should_women_approach_carpooling/",
-    "https://www.reddit.com/r/bayarea/comments/1mnepi7/what_the_heck_is_casual_carpool/",
-    "https://www.reddit.com/r/hyderabad/comments/1ii48in/any_carpooling_groupapp_that_really_works/",
-    "https://www.reddit.com/r/AskUK/comments/1mwo3fz/why_isnt_blablacar_carpooling_a_big_thing_in_the/",
-    "https://www.reddit.com/r/mumbai/comments/aynuif/carpooling_apps/",
-    "https://www.reddit.com/r/snowboarding/comments/1owdhxt/update_skisnowboard_carpooling_app/",
-    "https://www.reddit.com/r/BangaloreSocial/comments/1oj04zi/offered_a_carpooling_today_it_was_fine/",
-    "https://www.reddit.com/r/etiquette/comments/1iy3j65/carpool_etiquette/"
-]
+DELAY = 1.5  # Pausa tra le richieste per rispettare i limiti di Reddit
+USER_AGENT = "Mozilla/5.0 (script: reddit_research_tool) Python/requests"
+URLS_FILE = "urls.txt"
 # ----------------------------
 
 headers = {"User-Agent": USER_AGENT}
 
 def safe_get_json(url):
-    """Scarica un JSON da Reddit con gestione errori"""
+    """Scarica un JSON da Reddit con gestione degli errori."""
     try:
         r = requests.get(url, headers=headers, timeout=20)
         if r.status_code != 200:
-            print(f"  [!] HTTP {r.status_code} su {url}")
+            print(f"  [!] Errore HTTP {r.status_code} su {url}")
             return None
         return r.json()
     except Exception as e:
-        print(f"  [!] Errore request {e} su {url}")
+        print(f"  [!] Errore di connessione {e} su {url}")
         return None
 
 def analyze_sentiment(text):
+    """Calcola il compound score del sentiment tramite NLTK VADER."""
     if not text:
         return 0.0
     scores = sia.polarity_scores(text)
     return scores['compound']
 
 def clean_reddit_url(url):
-    """Assicura che l'URL termini con .json e forza il caricamento di più commenti"""
-    url = url.split('?')[0] 
+    """Assicura che l'URL termini con .json e forza il caricamento di più commenti."""
+    url = url.split('?')[0].strip()
     if url.endswith('/'):
         return url[:-1] + ".json?limit=500"
     elif not url.endswith('.json'):
@@ -66,7 +53,7 @@ def clean_reddit_url(url):
     return url
 
 def extract_nested_comments(comment_list, post_info):
-    """Funzione ricorsiva per estrarre commenti e le loro risposte (nested)"""
+    """Funzione ricorsiva per estrarre commenti e le relative risposte (nested)."""
     rows = []
     
     for c in comment_list:
@@ -77,20 +64,20 @@ def extract_nested_comments(comment_list, post_info):
         d = c.get("data", {})
         body = d.get("body", "")
         
-        # Identifica se è una risposta a un altro commento (t1_) o al post (t3_)
+        # Identifica se è una risposta a un altro commento (t1_) o al post principale (t3_)
         parent_id = d.get("parent_id", "")
-        is_reply = "Sì" if parent_id.startswith("t1_") else "No"
+        is_reply = "Yes" if parent_id.startswith("t1_") else "No"
         
         comment_info = {
             "comment_id": d.get("id"),
-            "comment_is_reply": is_reply, # NUOVA COLONNA
+            "comment_is_reply": is_reply,
             "comment_author": d.get("author", "[deleted]"),
             "comment_score": d.get("score", 0),
             "comment_body": body,
             "comment_sentiment_score": analyze_sentiment(body)
         }
         
-        # Unisci i dati del post a quelli del commento corrente
+        # Unisce i dati del post a quelli del commento corrente
         rows.append({**post_info, **comment_info})
         
         # Controlla se ci sono risposte nidificate (replies)
@@ -103,14 +90,14 @@ def extract_nested_comments(comment_list, post_info):
     return rows
 
 def scrape_specific_post(url):
-    """Scarica un singolo post e avvia l'estrazione a cascata dei commenti"""
+    """Scarica un singolo post e avvia l'estrazione a cascata dei commenti."""
     json_url = clean_reddit_url(url)
     data = safe_get_json(json_url)
     
     if not data or len(data) < 2:
         return []
 
-    # 1. Estrai i dati del Post (OP)
+    # 1. Estrae i dati del Post (Original Poster)
     post_data = data[0].get("data", {}).get("children", [])[0].get("data", {})
     
     title = post_data.get("title", "")
@@ -125,13 +112,14 @@ def scrape_specific_post(url):
         "post_sentiment_score": analyze_sentiment(full_post_text)
     }
     
-    print(f"  ↳ Post: {title[:40]}...")
+    print(f"  ↳ Post: {title[:50]}...")
 
     # 2. Avvia l'estrazione ricorsiva dei commenti
     comments_data = data[1].get("data", {}).get("children", [])
     rows = extract_nested_comments(comments_data, post_info)
         
     if not rows:
+        # Se non ci sono commenti, salva almeno i dati del post
         empty_comment = {
             "comment_id": "", "comment_is_reply": "", "comment_author": "", 
             "comment_score": "", "comment_body": "", "comment_sentiment_score": ""
@@ -141,22 +129,40 @@ def scrape_specific_post(url):
     print(f"    - Estratti {len(rows)} commenti (inclusi i nidificati)")
     return rows
 
+def load_urls(filename):
+    """Legge gli URL dal file di testo."""
+    if not os.path.exists(filename):
+        print(f"Errore: Il file '{filename}' non esiste.")
+        print(f"Crea un file '{filename}' nella stessa cartella e inserisci un URL di Reddit per riga.")
+        return []
+    
+    with open(filename, 'r', encoding='utf-8') as f:
+        urls = [line.strip() for line in f if line.strip() and not line.startswith('#')]
+    return urls
+
 def main():
-    print("🔍 Avvio estrazione profonda (inclusi commenti nidificati)...")
+    urls_to_analyze = load_urls(URLS_FILE)
+    
+    if not urls_to_analyze:
+        return
+
+    print(f"🔍 Avvio estrazione profonda su {len(urls_to_analyze)} post...")
     all_rows = []
 
-    for url in URLS_DA_ANALIZZARE:
+    for url in urls_to_analyze:
         print(f"\nAnalizzo URL: {url}")
         post_rows = scrape_specific_post(url)
         all_rows.extend(post_rows)
         time.sleep(DELAY) 
 
-    # ---------- SALVA IN CSV ----------
+    # ---------- SALVATAGGIO IN CSV ----------
     if not all_rows:
-        print("Nessun dato da salvare. Controlla i link.")
+        print("\nNessun dato da salvare. Controlla la validità dei link.")
         return
 
-    filename = "reddit_carpooling_nested_sentiment.csv"
+    # Genera un nome file con timestamp
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"reddit_sentiment_export_{timestamp}.csv"
     keys = list(all_rows[0].keys())
     
     with open(filename, "w", newline="", encoding="utf-8") as f:
@@ -164,7 +170,7 @@ def main():
         writer.writeheader()
         writer.writerows(all_rows)
         
-    print(f"\n💾 Estrazione completata! {len(all_rows)} record salvati in {filename}")
+    print(f"\n💾 Estrazione completata! {len(all_rows)} record salvati in '{filename}'")
 
 if __name__ == "__main__":
     main()
