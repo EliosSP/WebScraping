@@ -4,6 +4,8 @@ A Python tool designed for UX Researchers, Product Designers, and Data Enthusias
 
 This script scrapes Reddit posts along with all their nested comments (replies to replies) and performs an automated sentiment analysis on every piece of text using the NLTK VADER lexicon. The output is a clean CSV file ready for qualitative and quantitative data analysis.
 
+This tool was created based on an original idea by Tommaso Boccaletti.
+
 ## 🚀 Features
 
 - **Deep Scraping:** Recursively extracts top-level comments and all nested replies.
