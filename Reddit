@@ -93,12 +93,18 @@ def scrape_specific_post(url):
     """Scarica un singolo post e avvia l'estrazione a cascata dei commenti."""
     json_url = clean_reddit_url(url)
     data = safe_get_json(json_url)
-    
-    if not data or len(data) < 2:
+
+    if not isinstance(data, list) or len(data) < 2:
+        print(f"  [!] Risposta inattesa da Reddit (probabile rate limit, post cancellato o privato) su {url}")
+        return []
+
+    post_children = data[0].get("data", {}).get("children", [])
+    if not post_children:
+        print(f"  [!] Nessun dato del post trovato su {url}")
         return []
 
     # 1. Estrae i dati del Post (Original Poster)
-    post_data = data[0].get("data", {}).get("children", [])[0].get("data", {})
+    post_data = post_children[0].get("data", {})
     
     title = post_data.get("title", "")
     selftext = post_data.get("selftext", "")
@@ -148,29 +154,36 @@ def main():
 
     print(f"🔍 Avvio estrazione profonda su {len(urls_to_analyze)} post...")
     all_rows = []
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = f"reddit_sentiment_export_{timestamp}.csv"
 
     for url in urls_to_analyze:
         print(f"\nAnalizzo URL: {url}")
-        post_rows = scrape_specific_post(url)
-        all_rows.extend(post_rows)
-        time.sleep(DELAY) 
+        try:
+            post_rows = scrape_specific_post(url)
+            all_rows.extend(post_rows)
+        except Exception as e:
+            print(f"  [!] Errore imprevisto su {url}: {e}. Salto questo post e continuo.")
+        finally:
+            # Salva quanto raccolto finora, cosi' un crash successivo non fa perdere tutto
+            if all_rows:
+                save_to_csv(all_rows, filename)
+            time.sleep(DELAY)
 
-    # ---------- SALVATAGGIO IN CSV ----------
     if not all_rows:
         print("\nNessun dato da salvare. Controlla la validità dei link.")
         return
 
-    # Genera un nome file con timestamp
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"reddit_sentiment_export_{timestamp}.csv"
-    keys = list(all_rows[0].keys())
-    
+    print(f"\n💾 Estrazione completata! {len(all_rows)} record salvati in '{filename}'")
+
+
+def save_to_csv(rows, filename):
+    """Scrive (sovrascrivendo) il CSV con tutte le righe raccolte finora."""
+    keys = list(rows[0].keys())
     with open(filename, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=keys)
         writer.writeheader()
-        writer.writerows(all_rows)
-        
-    print(f"\n💾 Estrazione completata! {len(all_rows)} record salvati in '{filename}'")
+        writer.writerows(rows)
 
 if __name__ == "__main__":
     main()
